@@ -41,12 +41,11 @@ const D = {};  // loaded JSON
 const $ = (s) => document.querySelector(s);
 const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
 const fmtUsd = (v) => v >= 1e9 ? `$${(v/1e9).toFixed(v%1e9?1:0)}B` : v >= 1e6 ? `$${(v/1e6).toFixed(0)}M` : v >= 1e3 ? `$${(v/1e3).toFixed(0)}k` : `$${v}`;
-const fmtSigned = (v) => { const s = v < 0 ? "−" : "+", a = Math.abs(v); return s + (a >= 1e6 ? `$${(a/1e6).toFixed(1)}M` : a >= 1e3 ? `$${(a/1e3).toFixed(0)}k` : `$${a.toFixed(0)}`); };
 const rungLabel = (r) => r < 1e6 ? `$${r/1e3}k` : `$${r/1e6}M`;
 
 async function load() {
-  const names = ["meta", "gap", "calc", "history", "stress", "coverage", "funding", "makers"];
-  const res = await Promise.all(names.map((n) => fetch(`data/${n}.json`).then((r) => r.json())));
+  const names = ["meta", "gap", "calc", "history", "coverage", "funding"];
+  const res = await Promise.all(names.map((n) => fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(`${n}.json: ${r.status}`); return r.json(); })));
   names.forEach((n, i) => (D[n] = res[i]));
 }
 
@@ -149,11 +148,11 @@ function renderCalc() {
   const rows = [];
   for (const v of VENUES) {
     const slip = ((D.calc.slippage[asset] || {})[String(rung)] || {})[v];
-    if (slip == null) continue;
-    const fee = feeBps(v, vol), fund = fundingBps(v, asset, hold);
     const apr = (D.calc.funding_apr[v] || {})[asset];
+    if (slip == null || apr == null) continue;  // can't price the position without both
+    const fee = feeBps(v, vol), fund = fundingBps(v, asset, hold);
     // side-adjusted annual rate, so its sign matches the funding bps shown
-    const effApr = apr == null ? null : (side === "long" ? 1 : -1) * apr;
+    const effApr = (side === "long" ? 1 : -1) * apr;
     rows.push({ v, slip, fee, fund, effApr, rt: 2 * (slip + fee) + fund });
   }
   rows.sort((a, b) => a.rt - b.rt);
@@ -170,7 +169,7 @@ function renderCalc() {
        <div class="cres-d">slip ${(2 * r.slip).toFixed(2)} · fee ${(2 * r.fee).toFixed(2)} · funding ${r.fund >= 0 ? "+" : ""}${r.fund.toFixed(2)}${r.effApr != null ? ` (${r.effApr >= 0 ? "+" : ""}${(r.effApr * 100).toFixed(1)}% APR, ${fundWin}d avg)` : ""}${r.fund < 0 ? ", paid to you" : ""}${r.v === "pacifica" ? " · realized (book feed-limited)" : ""}${r.v === "lighter" ? " · standard acct (0 fee)" : ""}</div>`;
     box.appendChild(row);
   });
-  if (!rows.length) box.innerHTML = '<p class="muted">No clips of this size observed for this asset in-window.</p>';
+  if (!rows.length) box.innerHTML = '<p class="muted">No trades of this size were seen for this asset in the last 24 hours of samples.</p>';
   const fundAsOf = D.calc.funding_as_of
     ? new Date(D.calc.funding_as_of * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC"
     : null;
@@ -237,7 +236,7 @@ function renderTrack() {
       const m = Object.fromEntries(vd[v].daily.map((d) => [d.t, d[metric]]));
       const mn = Object.fromEntries(vd[v].daily.map((d) => [d.t, d.n]));
       return { label: VLABEL[v], borderColor: VCOLOR[v], backgroundColor: VCOLOR[v],
-               borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true,
+               borderWidth: 2, pointRadius: allDates.length < 3 ? 3 : 0, pointHoverRadius: 4, spanGaps: true,
                tension: 0.3, data: allDates.map((d) => m[d] ?? null),
                n: allDates.map((d) => mn[d] ?? null) };
     }),
@@ -273,28 +272,6 @@ function renderHeatmap(vd) {
   });
 }
 
-// ---------- Stress ----------
-function renderStress() {
-  const box = $("#stress-body"); box.innerHTML = "";
-  const ev = D.stress.events || [];
-  if (!ev.length) {
-    box.innerHTML = `<p class="empty">No market-wide cascade above $${(D.stress.threshold / 1e6).toFixed(0)}M in the current window. The detector is live and fills in when one occurs.</p>`;
-    return;
-  }
-  ev.slice().reverse().forEach((e) => {
-    const card = el("div", "scard");
-    const t = new Date(e.start * 1000).toISOString().slice(0, 16).replace("T", " ");
-    card.appendChild(el("h3", "", `${t} UTC · $${e.liq.toLocaleString()} liquidated`));
-    const tbl = el("table");
-    tbl.appendChild(el("tr", "", "<th>asset</th><th>venue</th><th>stress</th><th>baseline</th><th>Δ</th>"));
-    e.degr.forEach((d) => {
-      const delta = d.baseline == null ? "n/a" : `${d.stress - d.baseline >= 0 ? "+" : ""}${(d.stress - d.baseline).toFixed(2)}`;
-      tbl.appendChild(el("tr", "", `<td>${d.asset}</td><td>${VLABEL[d.venue]}</td><td>${d.stress.toFixed(2)}</td><td>${d.baseline == null ? "n/a" : d.baseline.toFixed(2)}</td><td>${delta}</td>`));
-    });
-    card.appendChild(tbl); box.appendChild(card);
-  });
-}
-
 // ---------- Methodology ----------
 const METHOD_DESC = {
   exact: ["Exact", "Lighter publishes the taker order ID, so every fill of one order is grouped back together precisely."],
@@ -303,105 +280,16 @@ const METHOD_DESC = {
 };
 function renderMethod() {
   const t = $("#cov-table"); t.innerHTML = "";
-  t.appendChild(el("tr", "", "<th>venue</th><th>how a trade is reconstructed</th><th>data reliability (clean 2h windows)</th>"));
+  t.appendChild(el("tr", "", "<th>venue</th><th>how a trade is reconstructed</th><th>complete samples (last 7 days)</th>"));
   D.coverage.venues.forEach((c) => {
     const cell = c.clean_pct == null ? "n/a"
-      : `${c.clean_pct}% clean (${Math.round(c.clean_pct / 100 * c.windows)} of ${c.windows})`;
+      : `${c.clean_pct}% (${Math.round(c.clean_pct / 100 * c.windows)} of ${c.windows})`;
     const [name, gloss] = METHOD_DESC[c.method] || [c.method, ""];
     const mcell = `<strong>${name}</strong>${gloss ? `<br><span class="muted mgloss">${gloss}</span>` : ""}`;
     t.appendChild(el("tr", "", `<td>${VLABEL[c.venue]}</td><td>${mcell}</td><td>${cell}</td>`));
   });
   const ul = $("#seams"); ul.innerHTML = "";
   D.coverage.seams.forEach((s) => ul.appendChild(el("li", "", s)));
-}
-
-// ---------- Maker analysis ----------
-let makerChart, makersRendered = false;
-function renderMakerChart(d) {
-  const top = d.makers.slice(0, 12);
-  if (makerChart) makerChart.destroy();
-  makerChart = new Chart($("#mk-chart"), {
-    type: "bar",
-    data: { labels: top.map((m) => m.short), datasets: [{
-      label: "maker volume", backgroundColor: "#5fb3b3", borderRadius: 3,
-      maxBarThickness: 22, data: top.map((m) => m.maker_ntl) }] },
-    options: { indexAxis: "y", responsive: true,
-      plugins: { legend: { display: false },
-        tooltip: { callbacks: { label: (c) => ` ${fmtUsd(c.parsed.x)} maker volume` } } },
-      scales: {
-        x: { title: { display: true, text: `maker volume (${d.days}d)`, color: AXIS },
-             ticks: { color: AXIS, callback: (v) => fmtUsd(v) }, grid: { color: GRID } },
-        y: { ticks: { color: AXIS }, grid: { display: false } } } },
-  });
-}
-function renderMakers() {
-  const d = D.makers; if (!d || !d.makers.length) return;
-  const days = d.days;
-  $("#mk-sub").textContent =
-    `${d.makers.length} makers shown of ${d.makers_seen.toLocaleString()} seen on the coins we stream, `
-    + `gated to maker/taker volume ≥ ${d.min_ratio}. Volume is each maker's ${days}-day maker-side `
-    + `volume across all Hyperliquid markets; together the makers shown ran ${fmtUsd(d.total_maker_ntl)}.`;
-  renderMakerChart(d);
-  const tips = {
-    vol: `Maker-side volume over the last ${days} days across all Hyperliquid markets, from the venue's per-account data. Share is of the makers shown here.`,
-    markets: "Distinct markets the maker currently holds a position in (true breadth; the trade tape only sees 5 coins).",
-    oi: "Open interest now: the sum of the maker's absolute position notional across all markets.",
-    funding: "Net funding over the window: negative = paid out, positive = received. This is a component already inside PnL, not additive.",
-    pnl: "Most recent full day's profit or loss from Hyperliquid's portfolio endpoint. All-in and marked-to-market: it already includes funding and fees/rebates, and reflects unrealized PnL on open positions, not just closed trades.",
-    rate: "The maker's actual fee rate. Negative = a rebate (Hyperliquid pays them to provide liquidity).",
-    rebate: "Estimated maker rebate earned over the window (maker volume × rebate rate). An estimate of the rebate slice already inside PnL, not additive.",
-  };
-  const t = $("#mk-table"); t.innerHTML = "";
-  t.appendChild(el("tr", "",
-    `<th>#</th><th>maker</th><th data-tip="${tips.vol}">maker vol (${days}d)</th>`
-    + `<th data-tip="${tips.markets}">markets</th><th data-tip="${tips.oi}">OI</th>`
-    + `<th>acct value</th><th data-tip="${tips.funding}">funding (${days}d)</th>`
-    + `<th data-tip="${tips.pnl}">last-day PnL</th><th data-tip="${tips.rate}">maker rate</th>`
-    + `<th data-tip="${tips.rebate}">rebate (${days}d)</th>`));
-  for (const m of d.makers) {
-    const link = `https://app.hyperliquid.xyz/explorer/address/${m.address}`;
-    const share = `<span class="muted">${(m.maker_share * 100).toFixed(1)}%</span>`;
-    const volMark = m.all_markets === false ? '<sup title="tracked-coin volume only; account not yet polled">~</sup>' : "";
-    const sgn = (v) => v == null ? "-" : `<span class="${v >= 0 ? "up" : "down"}">${fmtSigned(v)}</span>`;
-    const rate = m.maker_bps == null ? "-"
-      : `${m.maker_bps > 0 ? "+" : ""}${m.maker_bps.toFixed(2)} bps${m.maker_bps < 0 ? ' <span class="muted">rebate</span>' : ""}`;
-    t.appendChild(el("tr", "",
-      `<td>${m.rank}</td>`
-      + `<td><a href="${link}" target="_blank" rel="noopener">${m.short}</a></td>`
-      + `<td>${fmtUsd(m.maker_ntl)}${volMark} ${share}</td>`
-      + `<td>${m.markets ?? "-"}</td>`
-      + `<td>${m.oi == null ? "-" : fmtUsd(m.oi)}</td>`
-      + `<td>${m.account_value == null ? "-" : fmtUsd(m.account_value)}</td>`
-      + `<td>${sgn(m.funding_net)}</td>`
-      + `<td>${sgn(m.last_day_pnl)}</td>`
-      + `<td>${rate}</td>`
-      + `<td>${m.rebate_window == null ? "-" : fmtUsd(m.rebate_window)}</td>`));
-  }
-  const asOf = d.as_of
-    ? new Date(d.as_of * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
-  $("#mk-note").textContent =
-    `Volume and share come from the trade tape (5 coins); OI, account value, funding, PnL, and `
-    + `fees are polled from Hyperliquid's public per-address endpoints${asOf ? `, as of ${asOf}` : ""}. `
-    + `PnL is all-in: it already includes funding and fees/rebates and is marked-to-market, so the `
-    + `funding and rebate columns are a breakdown of it, not additions on top. `
-    + `Addresses link to the Hyperliquid explorer.`;
-}
-let makerMode = false;
-const hashIsMaker = () => location.hash.replace("#", "") === "maker";
-function syncHash(maker) {
-  history.pushState(null, "", maker ? "#maker" : location.pathname + location.search);
-}
-function setMode(maker, push) {
-  if (maker === makerMode) { if (push) syncHash(maker); return; }  // no view change
-  makerMode = maker;
-  $("#view-taker").hidden = maker;
-  $("#view-maker").hidden = !maker;
-  $("#taker-nav").style.display = maker ? "none" : "";
-  $("#mode-taker").classList.toggle("on", !maker);
-  $("#mode-maker").classList.toggle("on", maker);
-  if (maker && !makersRendered) { renderMakers(); makersRendered = true; }
-  if (push) syncHash(maker);
-  window.scrollTo(0, 0);
 }
 
 // ---------- tooltips (custom; native title is slow and clipped by overflow) ----------
@@ -454,17 +342,7 @@ function init() {
   $("#t-asset").onchange = $("#t-rung").onchange = $("#t-metric").onchange = renderTrack;
   renderTrack();
 
-  renderStress(); renderMethod();
-
-  if (D.meta.has_makers && D.makers && D.makers.makers.length) {
-    $("#mode-taker").onclick = () => setMode(false, true);
-    $("#mode-maker").onclick = () => setMode(true, true);
-    addEventListener("hashchange", () => setMode(hashIsMaker(), false));
-    addEventListener("popstate", () => setMode(hashIsMaker(), false));
-    if (hashIsMaker()) setMode(true, false);   // deep-link: /#maker opens the maker view
-  } else {
-    $("#mode-maker").hidden = true;
-  }
+  renderMethod();
 }
 
 load().then(init).catch((e) => { $("#headline").textContent = "Failed to load data."; console.error(e); });

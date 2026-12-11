@@ -56,6 +56,46 @@ def build_headline(gap):
     return "Advertised depth vs realized fills across perp DEXs, tracked over time."
 
 
+def calc_payload(conn, slippage):
+    fapr = {v: {a: (round(row[1], 6) if (row := funding.get_rate(conn, v, a)) else None)
+                for a in ASSETS} for v in VENUES}
+    # funding lookback window + when the rates were last fetched
+    fwin, fts = conn.execute(
+        "SELECT MAX(window_days), MAX(fetched_ns) FROM funding_rates").fetchone()
+    return {
+        "rungs": RUNGS,
+        "slippage": slippage,
+        "funding_apr": fapr,  # fraction/yr; net funding bps = apr*hold_days/365*1e4*side
+        "funding_window_days": fwin,
+        "funding_as_of": int(fts / 1e9) if fts else None,
+        "fee_ladders": {
+            "hyperliquid": fees.HL_TIERS,   # [ [vol_cutoff, taker_frac, maker_frac], ... ]
+            "pacifica": fees.PACIFICA_TIERS,
+            "lighter": {"standard_taker_bps": fees.LIGHTER_STANDARD_TAKER_BPS,
+                        "premium_taker_bps": fees.LIGHTER_PREMIUM_BASE_TAKER_BPS},
+        },
+    }
+
+
+def funding_payload(conn):
+    """Carry: APR + stability, same source as calc.funding_apr."""
+    fwin, fts = conn.execute(
+        "SELECT MAX(window_days), MAX(fetched_ns) FROM funding_rates").fetchone()
+
+    def fund_cell(v, a):
+        rate = funding.get_rate(conn, v, a)
+        if rate is None:
+            return None
+        _, apr, n = rate
+        stab = funding.get_stability(conn, v, a) or (None, None, None, None)
+        pct_pos, flip, std, _ = stab
+        return {"apr": round(apr, 6), "pct_positive": pct_pos, "flip_rate": flip,
+                "std_hourly": std, "n": n}
+    fund = {a: {v: c for v in VENUES if (c := fund_cell(v, a))} for a in ASSETS}
+    return {"as_of": int(fts / 1e9) if fts else None,
+            "window_days": fwin, "assets": fund}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--db", default="data/fills.db")
@@ -94,38 +134,8 @@ def main() -> None:
                                 for v in VENUES} for r, cells in rungs.items()}
     dump("gap.json", gap_out)
 
-    fapr = {v: {a: (round(row[1], 6) if (row := funding.get_rate(conn, v, a)) else None)
-                for a in ASSETS} for v in VENUES}
-    # funding lookback window + when the rates were last fetched (one cron run)
-    fwin, fts = conn.execute(
-        "SELECT MAX(window_days), MAX(fetched_ns) FROM funding_rates").fetchone()
-    dump("calc.json", {
-        "rungs": RUNGS,
-        "slippage": slippage,
-        "funding_apr": fapr,  # fraction/yr; net funding bps = apr*hold_days/365*1e4*side
-        "funding_window_days": fwin,
-        "funding_as_of": int(fts / 1e9) if fts else None,
-        "fee_ladders": {
-            "hyperliquid": fees.HL_TIERS,   # [ [vol_cutoff, taker_frac, maker_frac], ... ]
-            "pacifica": fees.PACIFICA_TIERS,
-            "lighter": {"standard_taker_bps": fees.LIGHTER_STANDARD_TAKER_BPS,
-                        "premium_taker_bps": fees.LIGHTER_PREMIUM_BASE_TAKER_BPS},
-        },
-    })
-
-    # ---- funding.json (carry: APR + stability, same source as calc.funding_apr) ----
-    def fund_cell(v, a):
-        rate = funding.get_rate(conn, v, a)
-        if rate is None:
-            return None
-        _, apr, n = rate
-        stab = funding.get_stability(conn, v, a) or (None, None, None, None)
-        pct_pos, flip, std, _ = stab
-        return {"apr": round(apr, 6), "pct_positive": pct_pos, "flip_rate": flip,
-                "std_hourly": std, "n": n}
-    fund = {a: {v: c for v in VENUES if (c := fund_cell(v, a))} for a in ASSETS}
-    dump("funding.json", {"as_of": int(fts / 1e9) if fts else None,
-                          "window_days": fwin, "assets": fund})
+    dump("calc.json", calc_payload(conn, slippage))
+    dump("funding.json", funding_payload(conn))
 
     # ---- history.json (gap_windows + funding_windows; daily + 12 session windows) ----
     daykey = lambda w: time.strftime("%Y-%m-%d", time.gmtime(w / 1e9))

@@ -43,6 +43,19 @@ window overlapping a disconnect/gap/stale integrity event as `has_gap=1`
 (excluded from published numbers, never silently averaged). Granular rows
 older than 90 days are pruned only after their windows are summarized.
 
+## How the live site updates
+
+`.github/workflows/update-site.yml` runs every hour on GitHub Actions, at no
+cost. It collects about 20 minutes of data, discards the raw data afterwards,
+and publishes to the `gh-pages` branch. GitHub may start scheduled runs late or
+skip them. Saved state between runs is in `data/state.json` on `gh-pages`; see
+`web/sample_export.py` for what it holds. To update the site right away, open
+the Actions tab, choose "Update site" and click "Run workflow".
+
+The sampled site leaves out the stress and maker sections, which need
+continuous data. The VPS setup below still collects continuously, but it isn't
+what publishes the site.
+
 ## Deploy to a VPS (one command)
 
 On a fresh Ubuntu 22.04/24.04 box (~$5/month, 1 vCPU / 1GB is plenty):

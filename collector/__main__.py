@@ -48,7 +48,12 @@ async def amain(args: argparse.Namespace) -> None:
         tasks.append(asyncio.create_task(c.run(), name=f"{c.name}-run"))
         tasks.append(asyncio.create_task(c.liveness_monitor(), name=f"{c.name}-liveness"))
     try:
-        await asyncio.gather(*tasks)
+        # every task runs forever, so this only returns early on a crash
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=args.duration)
+    except asyncio.TimeoutError:
+        if args.duration is None:
+            raise
+        logging.info("finished %.0fs run", args.duration)
     finally:
         for t in tasks:
             t.cancel()
@@ -63,6 +68,7 @@ def main() -> None:
     p.add_argument("--coins", nargs="+", default=DEFAULT_COINS)
     p.add_argument("--no-liq-feed", action="store_true",
                    help="disable the OKX market-wide liquidation feed (cascade signal)")
+    p.add_argument("--duration", type=float, help="stop after this many seconds")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
     logging.basicConfig(

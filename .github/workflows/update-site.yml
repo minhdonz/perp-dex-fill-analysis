@@ -1,0 +1,68 @@
+name: Update site
+
+# Collects about 20 minutes of market data every hour, rebuilds the site's JSON,
+# and publishes to gh-pages. Any failure stops before the publish step, so the
+# last good site stays up.
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to collect data for
+        default: "1200"
+
+concurrency:
+  group: update-site
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - run: pip install -q -r requirements.txt
+
+      - name: Get the published site and its saved state
+        run: |
+          git fetch --depth 1 origin gh-pages
+          git worktree add --detach "$RUNNER_TEMP/site" FETCH_HEAD
+
+      - name: Collect market data
+        run: python -m collector --no-liq-feed --duration "$SECONDS_TO_RUN" --db data/fills.db
+        env:
+          SECONDS_TO_RUN: ${{ inputs.seconds || '1200' }}
+
+      - name: Fetch funding rates
+        run: python scripts/fetch_funding.py data/fills.db --days 14
+
+      - name: Build site data
+        run: >
+          python web/sample_export.py --db data/fills.db
+          --state "$RUNNER_TEMP/site/data/state.json" --out "$RUNNER_TEMP/data"
+
+      - name: Publish
+        run: |
+          cd "$RUNNER_TEMP/site"
+          old=$(git rev-parse HEAD)
+          git rm -rqf .
+          cp "$GITHUB_WORKSPACE"/web/public/* .
+          cp -r "$RUNNER_TEMP/data" data
+          touch .nojekyll
+          git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # one orphan commit, so hourly data never piles up in the history
+          commit=$(git commit-tree "$(git write-tree)" -m "publish $(date -u +%FT%TZ)")
+          git push --force-with-lease="gh-pages:$old" origin "$commit:refs/heads/gh-pages"
