@@ -51,9 +51,10 @@ def build_headline(gap):
                 continue
             ch, pr = edition.cheapest(cells), edition.priciest(cells)
             if ch and pr and ch["venue"] != pr["venue"] and pr["real"] > ch["real"] + 0.05:
-                return (f"{ch['venue'].title()} fills {edition.rung_label(rung)} {coin} at "
-                        f"{ch['real']:.2f} bps; {pr['venue'].title()} at {pr['real']:.2f} bps.")
-    return "Advertised depth vs realized fills across perp DEXs, tracked over time."
+                return (f"A {edition.rung_label(rung)} {coin} trade costs {ch['real']:.2f} bps on "
+                        f"{ch['venue'].title()} and {pr['real']:.2f} bps on "
+                        f"{pr['venue'].title()}, before fees.")
+    return "What trades cost on Hyperliquid, Lighter, and Pacifica"
 
 
 def calc_payload(conn, slippage):

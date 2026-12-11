@@ -30,16 +30,20 @@ from analysis.reconstruct import METHOD, RUNGS, touch_floor_bps  # noqa: E402
 from analysis.rollup import GAP_EVENTS  # noqa: E402
 from collector.storage import connect  # noqa: E402
 from web.export import (  # noqa: E402
-    ASSETS, SEAMS, VENUES, build_headline, calc_payload, cell_json, funding_payload,
+    ASSETS, VENUES, build_headline, calc_payload, cell_json, funding_payload,
 )
 
 HOUR, DAY = 3600, 86400
 CELL_HOURS, HEALTH_DAYS, WINDOW_DAYS, DAILY_DAYS = 24, 7, 14, 180
 WINDOW_MS, MIN_SAMPLES, MAX_CLIPS = 150, 5, 40
-SAMPLE_SEAMS = [
-    "Data is collected for about 20 minutes of every hour, so large trades are often missing "
-    "and short market events between samples are not seen.",
-] + [s for s in SEAMS if not s.startswith("Cascade")]
+LIMITATIONS = [
+    "We only collect data for part of each hour, so we miss some large trades and short "
+    "market moves.",
+    "Pacifica's order book changes faster than its public feed shows, so its trade costs "
+    "are less certain than the other venues'.",
+    "Hyperliquid's public order book shows only 20 price levels on each side, so trades too "
+    "large to fill within them are left out.",
+]
 
 
 def empty_state():
@@ -193,7 +197,7 @@ def coverage_payload(state):
         seen = [r["health"][v] for r in state["runs"] if v in r["health"]]
         venues.append({"venue": v, "method": METHOD[v], "windows": len(seen),
                        "clean_pct": round(100 * sum(seen) / len(seen), 1) if seen else None})
-    return {"venues": venues, "seams": SAMPLE_SEAMS}
+    return {"venues": venues, "seams": LIMITATIONS}
 
 
 def main() -> None:

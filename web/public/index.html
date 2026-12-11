@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RealizedFill · perp DEX execution quality</title>
-<meta name="description" content="Advertised vs realized execution cost across perp DEXs, tracked over time. Read-only, no capital.">
+<title>RealizedFill</title>
+<meta name="description" content="What it costs to trade perps on Hyperliquid, Lighter, and Pacifica, based on recent trades.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -15,10 +15,10 @@
 <header class="nav">
   <div class="brand">RealizedFill</div>
   <nav id="taker-nav">
-    <a href="#gap">The Gap</a>
-    <a href="#cost">Cost</a>
+    <a href="#gap">Trade costs</a>
+    <a href="#cost">Position costs</a>
     <a href="#funding">Funding</a>
-    <a href="#track">Track Record</a>
+    <a href="#track">History</a>
     <a href="#method">Method</a>
   </nav>
   <div class="updated" id="updated"></div>
@@ -26,27 +26,28 @@
 
 <div id="view-taker">
 <section id="hero">
-  <p class="eyebrow">Perp DEX execution quality</p>
+  <p class="eyebrow">Perp DEX trading costs</p>
   <h1 id="headline">Loading…</h1>
-  <p class="tagline">Depth is what the book shows. Execution quality is what you actually get. This measures the second, across Hyperliquid, Lighter, and Pacifica, and tracks it over time.</p>
+  <p class="tagline">This site measures what it costs to trade on Hyperliquid, Lighter, and Pacifica. It compares the price each trade filled at with the prices in the order book just before it. The data updates about once an hour.</p>
 </section>
 
 <main>
   <section id="gap" class="block">
-    <h2>The Gap</h2>
-    <p class="lede">What the book promised vs what you actually filled.</p>
-    <p class="sub">Each cell shows a venue's <strong>realized fill cost</strong> in bps, with the <strong>gap</strong> in parentheses. <em>Realized</em> is what a clip of that size actually filled at vs the mid; <em>advertised</em> is what walking the order book for that size implied; the <em>gap</em> is realized minus advertised, so a positive gap means the venue filled worse than its book promised. The gap is floored at zero: a venue can't truly fill better than the book that existed before the trade, so any sub-zero value (book-age noise) shows as 0. This is execution quality only. Fees and funding are added in "Cost to run a position" below. Cheapest realized in bold. <sup>*</sup> = sparse (fewer than 5 clips in the last 24 hours of samples): shown for transparency, but not ranked or crowned cheapest until it has more data. <span class="badge">fl</span> = Pacifica book feed-limited (realized shown, not gap).</p>
-    <p class="key">cell format: <strong>realized</strong> <span class="muted">(gap vs advertised)</span></p>
+    <h2>Trade costs</h2>
+    <p class="lede">Cost of a single trade, by size</p>
+    <p class="sub">The first number in each cell is the median cost of a trade that size, in basis points (1 bp is 0.01%). It's the difference between the price the trade filled at and the midpoint of the best bid and ask just before it. Fees and funding aren't included.</p>
+    <p class="sub">The number in parentheses is how much more the trade cost than the order book suggested. Values below zero come from small timing differences in the data, so they're shown as 0. Pacifica shows a dash because its public order book updates too slowly for this comparison.</p>
+    <p class="sub">The cheapest venue in each row is in bold. An asterisk means there were fewer than five trades, which is too few to compare.</p>
     <div class="tabs" id="gap-tabs"></div>
     <div class="table-wrap"><table id="gap-table"></table></div>
-    <p class="key">Hover any cell or chart point for its clip count (n).</p>
+    <p class="key">Hover over a cell or bar to see how many trades it includes.</p>
     <div class="chart-box"><canvas id="gap-chart"></canvas></div>
   </section>
 
   <section id="cost" class="block">
-    <h2>Cost to run a position</h2>
-    <p class="lede">Your all-in cost, sized to your own volume and hold.</p>
-    <p class="sub">Your all-in cost: slippage + taker fee (both legs) + funding over the hold. Computed live in your browser from your inputs.</p>
+    <h2>Position costs</h2>
+    <p class="lede">Cost to open, hold, and close a position</p>
+    <p class="sub">The total includes slippage and taker fees on both trades, plus funding while the position is open.</p>
     <div class="calc">
       <div class="controls">
         <label>
@@ -54,7 +55,7 @@
           <select id="c-asset"></select>
         </label>
         <label>
-          <span class="ctl-h">Clip size</span>
+          <span class="ctl-h">Trade size</span>
           <select id="c-size"></select>
         </label>
         <label>
@@ -81,41 +82,43 @@
   </section>
 
   <section id="funding" class="block">
-    <h2>Funding &amp; carry</h2>
-    <p class="lede">Who pays you to hold, and how dependable the rate is.</p>
-    <p class="sub">Funding is the recurring payment between longs and shorts for holding a perp. A positive APR means longs pay shorts; negative means shorts pay longs (you're paid to be long). The rate resets hourly and drifts, so a trailing average alone can mislead: the stability columns show how often the rate changed sign (flip rate) and how directional it has been, so you can tell a dependable carry from a whippy one.</p>
+    <h2>Funding</h2>
+    <p class="lede">Average funding rates, past 14 days</p>
+    <p class="sub">Funding is a regular payment between traders with long positions and traders with short positions. When the rate is positive, longs pay shorts. When it's negative, shorts pay longs. The rate changes every hour, so the table also shows how steady it has been.</p>
     <div class="tabs" id="fund-tabs"></div>
     <div class="table-wrap"><table id="fund-table"></table></div>
     <p class="note" id="fund-note"></p>
   </section>
 
   <section id="track" class="block">
-    <h2>Track record</h2>
-    <p class="lede">How execution holds up over time, not just today.</p>
-    <p class="sub">How the gap and cost evolve over time, which a static snapshot can't capture. History compounds.</p>
+    <h2>History</h2>
+    <p class="lede">Daily trade costs</p>
+    <p class="sub">Each point is the average for one day. Hourly sampling began on December 11, 2026.</p>
     <div class="controls">
       <label>Asset <select id="t-asset"></select></label>
-      <label>Clip size <select id="t-rung"></select></label>
-      <label>Metric <select id="t-metric"><option value="gap">Gap</option><option value="realized">Realized cost</option></select></label>
+      <label>Trade size <select id="t-rung"></select></label>
+      <label>Metric <select id="t-metric"><option value="realized">Trade cost</option><option value="gap">Difference from order book</option></select></label>
     </div>
     <div class="chart-box"><canvas id="track-chart"></canvas></div>
-    <h3>By time of day (UTC, last 14 days)</h3>
+    <h3>Trade cost by time of day (UTC, past 14 days)</h3>
     <div id="heatmap" class="heatmap"></div>
   </section>
 
   <section id="method" class="block">
-    <h2>Methodology &amp; confidence</h2>
-    <p class="lede">What's measured, how, and where the seams are.</p>
-    <p class="sub">A single trade usually fills in many small pieces; before measuring its cost we group those pieces back into the one order the trader actually sent. How precisely we can do that depends on what each venue publishes, shown in the table below. We collect data for about 20 minutes of every hour, and the cost tables use the samples from the last 24 hours. If a venue's feed disconnects or goes silent during a sample, that sample is left out. The last column shows each venue's share of complete samples over the last 7 days.</p>
+    <h2>Method</h2>
+    <p class="lede">How costs are measured</p>
+    <p class="sub">Large trades often fill in several pieces. We group those pieces back into one order before measuring the cost, using whatever information each venue publishes.</p>
+    <p class="sub">We collect data for about 20 minutes each hour, and the cost tables use samples from the past 24 hours. If a feed disconnects or goes silent during a sample, we leave out the affected data.</p>
     <div class="table-wrap"><table id="cov-table"></table></div>
+    <h3>Limitations</h3>
     <ul id="seams"></ul>
   </section>
 </main>
 </div><!-- /view-taker -->
 
 <footer>
-  <p>RealizedFill is a read-only measurement of perp DEX execution quality. Data updates about once an hour.</p>
-  <p>Built by Minh, <a href="https://x.com/0xMinhdonz" target="_blank" rel="noopener">@0xMinhdonz</a>. Questions and feedback welcome.</p>
+  <p>All figures come from public market data.</p>
+  <p>Built by Minh, <a href="https://x.com/0xMinhdonz" target="_blank" rel="noopener">@0xMinhdonz</a>. Questions and feedback are welcome.</p>
 </footer>
 
 <script src="app.js"></script>

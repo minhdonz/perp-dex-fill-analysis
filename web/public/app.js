@@ -17,7 +17,7 @@ if (window.Chart) {
     padding: 10, cornerRadius: 8, usePointStyle: true, boxPadding: 6,
     callbacks: { label: (c) => {
       const n = c.dataset.n?.[c.dataIndex];
-      return ` ${c.dataset.label}  ${c.parsed.y != null ? c.parsed.y.toFixed(3) + " bps" : "n/a"}${n != null ? `  ·  n=${n}` : ""}`;
+      return ` ${c.dataset.label}: ${c.parsed.y != null ? c.parsed.y.toFixed(3) + " bps" : "no data"}${n != null ? ` from ${trades(n)}` : ""}`;
     } },
   });
   // vertical crosshair guide, drawn only for line charts
@@ -41,6 +41,7 @@ const D = {};  // loaded JSON
 const $ = (s) => document.querySelector(s);
 const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
 const fmtUsd = (v) => v >= 1e9 ? `$${(v/1e9).toFixed(v%1e9?1:0)}B` : v >= 1e6 ? `$${(v/1e6).toFixed(0)}M` : v >= 1e3 ? `$${(v/1e3).toFixed(0)}k` : `$${v}`;
+const trades = (n) => `${n.toLocaleString()} trade${n === 1 ? "" : "s"}`;
 const rungLabel = (r) => r < 1e6 ? `$${r/1e3}k` : `$${r/1e6}M`;
 
 async function load() {
@@ -53,7 +54,7 @@ async function load() {
 function renderHero() {
   $("#headline").textContent = D.meta.headline;
   const ago = Math.round((Date.now() / 1000 - D.meta.generated_at) / 3600);
-  $("#updated").textContent = `updated ${ago <= 0 ? "just now" : ago + "h ago"}`;
+  $("#updated").textContent = `Updated ${ago <= 0 ? "just now" : `${ago} hour${ago === 1 ? "" : "s"} ago`}`;
 }
 
 // ---------- The Gap ----------
@@ -80,7 +81,7 @@ function cheapestVenue(cells) {
 }
 function renderGapTable() {
   const t = $("#gap-table"); t.innerHTML = "";
-  const head = el("tr"); head.appendChild(el("th", "", "rung"));
+  const head = el("tr"); head.appendChild(el("th", "", "trade size"));
   VENUES.forEach((v) => head.appendChild(el("th", "", VLABEL[v]))); t.appendChild(head);
   const rungs = D.gap[gapAsset];
   for (const r of D.calc.rungs) {
@@ -90,11 +91,11 @@ function renderGapTable() {
     for (const v of VENUES) {
       const c = cells[v];
       if (!c) { tr.appendChild(el("td", "muted", "–")); continue; }
-      if (c.bad_realized) { const td = el("td", "muted", "n/a"); td.setAttribute("data-tip", `thin or stale cell: realized non-physical, suppressed${c.n != null ? ` (n=${c.n})` : ""}`); tr.appendChild(td); continue; }
-      const g = c.feed_limited ? `<span class="badge">fl</span>` : Math.max(c.gap, 0).toFixed(3);
-      const star = c.sparse ? `<sup class="spk" data-tip="Sparse: only ${c.n} clip${c.n === 1 ? "" : "s"} of this size in the window (under 5). Shown for transparency, not ranked or crowned cheapest yet.">*</sup>` : "";
+      if (c.bad_realized) { const td = el("td", "muted", "n/a"); td.setAttribute("data-tip", "Hidden because the order book data for these trades looks unreliable."); tr.appendChild(td); continue; }
+      const g = c.feed_limited ? "–" : Math.max(c.gap, 0).toFixed(3);
+      const star = c.sparse ? `<sup class="spk" data-tip="Based on ${trades(c.n)}, which is too few to compare.">*</sup>` : "";
       const td = el("td", v === best ? "best" : "", `${c.realized.toFixed(3)} <span class="g">(${g})</span>${star}`);
-      if (c.n != null) td.setAttribute("data-tip", `n=${c.n} clips`);
+      if (c.n != null) td.setAttribute("data-tip", `Based on ${trades(c.n)}`);
       tr.appendChild(td);
     }
     t.appendChild(tr);
@@ -120,7 +121,7 @@ function renderGapChart() {
     type: "bar", data,
     options: { responsive: true, plugins: { legend: { labels: { color: LEGEND_FG, boxWidth: 10, boxHeight: 10, usePointStyle: true, pointStyle: "rectRounded" } } },
       scales: { x: { ticks: { color: AXIS }, grid: { display: false } },
-                y: { title: { display: true, text: "realized cost (bps)", color: AXIS },
+                y: { title: { display: true, text: "trade cost (bps)", color: AXIS },
                      ticks: { color: AXIS }, grid: { color: GRID } } } },
   });
 }
@@ -143,17 +144,15 @@ function renderCalc() {
   const asset = $("#c-asset").value, rung = +$("#c-size").value;
   const vol = VOL_STOPS[+$("#c-vol").value], hold = +$("#c-hold").value;
   const fundWin = D.calc.funding_window_days ?? 14;
-  $("#c-vol-val").textContent = fmtUsd(vol) + " / 14d";
-  $("#c-hold-val").textContent = hold + " d";
+  $("#c-vol-val").textContent = fmtUsd(vol);
+  $("#c-hold-val").textContent = `${hold} day${hold === 1 ? "" : "s"}`;
   const rows = [];
   for (const v of VENUES) {
     const slip = ((D.calc.slippage[asset] || {})[String(rung)] || {})[v];
     const apr = (D.calc.funding_apr[v] || {})[asset];
     if (slip == null || apr == null) continue;  // can't price the position without both
     const fee = feeBps(v, vol), fund = fundingBps(v, asset, hold);
-    // side-adjusted annual rate, so its sign matches the funding bps shown
-    const effApr = (side === "long" ? 1 : -1) * apr;
-    rows.push({ v, slip, fee, fund, effApr, rt: 2 * (slip + fee) + fund });
+    rows.push({ v, slip, fee, fund, rt: 2 * (slip + fee) + fund });
   }
   rows.sort((a, b) => a.rt - b.rt);
   const maxRt = Math.max(1, ...rows.map((r) => Math.abs(r.rt)));
@@ -166,14 +165,14 @@ function renderCalc() {
       `<div class="cres-h"><b>${VLABEL[r.v]}</b>${i === 0 ? '<span class="tag">cheapest</span>' : ""}
        <span class="cres-net">${r.rt >= 0 ? "+" : ""}${r.rt.toFixed(2)} bps <em>(~$${dollars.toFixed(0)})</em></span></div>
        <div class="bar">${seg(2 * r.slip, "s-slip")}${seg(2 * r.fee, "s-fee")}${r.fund > 0 ? seg(r.fund, "s-fund") : ""}</div>
-       <div class="cres-d">slip ${(2 * r.slip).toFixed(2)} · fee ${(2 * r.fee).toFixed(2)} · funding ${r.fund >= 0 ? "+" : ""}${r.fund.toFixed(2)}${r.effApr != null ? ` (${r.effApr >= 0 ? "+" : ""}${(r.effApr * 100).toFixed(1)}% APR, ${fundWin}d avg)` : ""}${r.fund < 0 ? ", paid to you" : ""}${r.v === "pacifica" ? " · realized (book feed-limited)" : ""}${r.v === "lighter" ? " · standard acct (0 fee)" : ""}</div>`;
+       <div class="cres-d">Slippage ${(2 * r.slip).toFixed(2)} bps, fees ${(2 * r.fee).toFixed(2)} bps${r.v === "lighter" ? " (standard account)" : ""}, funding ${r.fund >= 0 ? "+" : ""}${r.fund.toFixed(2)} bps${r.fund < 0 ? " (paid to you)" : ""}</div>`;
     box.appendChild(row);
   });
-  if (!rows.length) box.innerHTML = '<p class="muted">No trades of this size were seen for this asset in the last 24 hours of samples.</p>';
+  if (!rows.length) box.innerHTML = '<p class="muted">We have no trades of this size for this asset in the past 24 hours.</p>';
   const fundAsOf = D.calc.funding_as_of
     ? new Date(D.calc.funding_as_of * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC"
     : null;
-  $("#c-note").textContent = `All figures are bps of notional (round-trip = enter + hold + exit). Fees: HL/Pacifica priced at your volume tier; Lighter standard account (0). Funding is shown as bps charged over your hold, with the venue's annualized rate (APR) in parentheses; negative = you're paid. Funding APR is a trailing ${fundWin}-day average${fundAsOf ? `, as of ${fundAsOf}` : ""}.`;
+  $("#c-note").textContent = `Costs are in basis points of the position size. Hyperliquid and Pacifica fees are based on your 14-day volume. Lighter fees assume a standard account, which pays none. Funding assumes the average rate from the past ${fundWin} days continues${fundAsOf ? ` (rates as of ${fundAsOf})` : ""}.`;
 }
 
 // ---------- Funding & carry ----------
@@ -195,21 +194,21 @@ function stabBand(flip) {
   if (flip == null) return ["", ""];
   if (flip < 0.15) return ["stable", "s-ok"];
   if (flip <= 0.40) return ["variable", "s-mid"];
-  return ["whippy", "s-bad"];
+  return ["unstable", "s-bad"];
 }
 function renderFundTable() {
   const t = $("#fund-table"); t.innerHTML = "";
-  const consistencyTip = "Share of hours in the window where funding was positive (longs paying). Near 100% or 0% means consistently one direction; near 50% means it keeps switching.";
-  const stabilityTip = "Flip rate: share of consecutive hours where the funding rate changed sign. Lower is a more dependable carry; higher means the rate keeps flipping.";
-  const volatilityTip = "Standard deviation of the venue's hourly funding rate over the window, in basis points per hour. Higher means the rate swings more from hour to hour, even if its average is steady.";
-  t.appendChild(el("tr", "", `<th>venue</th><th>funding APR</th><th>direction</th><th data-tip="${consistencyTip}">consistency</th><th data-tip="${stabilityTip}">stability (flip rate)</th><th data-tip="${volatilityTip}">volatility</th><th>hrs</th>`));
+  const consistencyTip = "Share of hours when the rate was positive, so longs paid shorts.";
+  const stabilityTip = "How often the rate changed sign from one hour to the next. Under 15% is labeled stable, and over 40% is labeled unstable.";
+  const volatilityTip = "Standard deviation of the hourly rate.";
+  t.appendChild(el("tr", "", `<th>venue</th><th>funding APR</th><th>direction</th><th data-tip="${consistencyTip}">hours positive</th><th data-tip="${stabilityTip}">sign changes</th><th data-tip="${volatilityTip}">volatility</th><th>hours</th>`));
   const cells = D.funding.assets[fundAsset] || {};
   for (const v of VENUES) {
     const c = cells[v];
     if (!c) { t.appendChild(el("tr", "", `<td>${VLABEL[v]}</td><td class="muted" colspan="6">no data</td>`)); continue; }
     const apr = c.apr * 100;
     const dir = c.apr >= 0 ? `<span class="chip chip-long">longs pay</span>` : `<span class="chip chip-short">shorts pay</span>`;
-    const pos = c.pct_positive == null ? "–" : `${Math.round(c.pct_positive * 100)}% of hrs +`;
+    const pos = c.pct_positive == null ? "–" : `${Math.round(c.pct_positive * 100)}%`;
     const [word] = stabBand(c.flip_rate);
     const flip = c.flip_rate == null ? "–" : `${(c.flip_rate * 100).toFixed(2)}% <span class="muted">${word}</span>`;
     const vol = c.std_hourly == null ? "–" : `${(c.std_hourly * 1e4).toFixed(2)} bps/hr`;
@@ -221,7 +220,7 @@ function renderFundNote() {
   const win = D.funding.window_days ?? 14;
   const asOf = D.funding.as_of
     ? new Date(D.funding.as_of * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
-  $("#fund-note").textContent = `Funding APR is the trailing ${win}-day average${asOf ? `, as of ${asOf}` : ""}. Positive APR means longs pay shorts. Flip rate is how often the hourly rate changed sign; higher means less dependable as carry. Volatility is the standard deviation of the hourly rate.`;
+  $("#fund-note").textContent = asOf ? `Rates as of ${asOf}. APR is the ${win}-day average, annualized.` : "";
 }
 
 // ---------- Track record ----------
@@ -246,7 +245,7 @@ function renderTrack() {
     type: "line", data,
     options: { responsive: true, plugins: { legend: { labels: { color: LEGEND_FG, boxWidth: 10, boxHeight: 10, usePointStyle: true, pointStyle: "rectRounded" } } },
       scales: { x: { ticks: { color: AXIS }, grid: { display: false } },
-                y: { title: { display: true, text: metric + " (bps)", color: AXIS },
+                y: { title: { display: true, text: (metric === "gap" ? "difference from order book" : "trade cost") + " (bps)", color: AXIS },
                      ticks: { color: AXIS }, grid: { color: GRID } } } },
   });
   renderHeatmap(vd);
@@ -266,7 +265,7 @@ function renderHeatmap(vd) {
       const val = m[b];
       const c = el("div", "hm-c", val == null ? "" : val.toFixed(2));
       if (val != null) c.style.background = `rgba(95,179,179,${0.06 + 0.5 * Math.min(1, val / max)})`;
-      c.setAttribute("data-tip", val == null ? "no data" : `${val.toFixed(2)} bps · n=${mn[b]}`);
+      c.setAttribute("data-tip", val == null ? "no data" : `${val.toFixed(2)} bps from ${trades(mn[b])}`);
       hm.appendChild(c);
     }
   });
@@ -274,13 +273,13 @@ function renderHeatmap(vd) {
 
 // ---------- Methodology ----------
 const METHOD_DESC = {
-  exact: ["Exact", "Lighter publishes the taker order ID, so every fill of one order is grouped back together precisely."],
-  identity: ["By taker", "Hyperliquid publishes the taker but not order IDs, so fills from the same taker within a few milliseconds are grouped as one order."],
-  heuristic: ["Inferred", "Pacifica publishes neither order IDs nor the taker, so a fast run of same-side trades is read as one sweep."],
+  exact: ["By order ID", "Lighter publishes the order ID for every fill, so the grouping is exact."],
+  identity: ["By trader", "Hyperliquid publishes the trader's address but not the order ID. We group fills by the same trader, in the same direction, within 150 milliseconds of each other."],
+  heuristic: ["By timing", "Pacifica publishes neither. We group consecutive fills in the same direction within 150 milliseconds of each other, so this is an estimate."],
 };
 function renderMethod() {
   const t = $("#cov-table"); t.innerHTML = "";
-  t.appendChild(el("tr", "", "<th>venue</th><th>how a trade is reconstructed</th><th>complete samples (last 7 days)</th>"));
+  t.appendChild(el("tr", "", "<th>venue</th><th>how fills are grouped</th><th>uninterrupted samples (past 7 days)</th>"));
   D.coverage.venues.forEach((c) => {
     const cell = c.clean_pct == null ? "n/a"
       : `${c.clean_pct}% (${Math.round(c.clean_pct / 100 * c.windows)} of ${c.windows})`;
@@ -345,4 +344,4 @@ function init() {
   renderMethod();
 }
 
-load().then(init).catch((e) => { $("#headline").textContent = "Failed to load data."; console.error(e); });
+load().then(init).catch((e) => { $("#headline").textContent = "The data didn't load. Try refreshing the page."; console.error(e); });
