@@ -38,7 +38,9 @@ from ..models import BookSnapshot, MarketStats, TradeRecord
 
 log = logging.getLogger("lighter")
 
-WS_URL = "wss://mainnet.zklighter.elliot.ai/stream"
+# readonly=true is Lighter's documented way to read public data from regions where
+# trading is restricted. GitHub's US-hosted runners get HTTP 400 without it.
+WS_URL = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true"
 REST_ORDERBOOKS = "https://mainnet.zklighter.elliot.ai/api/v1/orderBooks"
 # Matches the methodology's resolution floor (HL's ~0.5s book cadence, spec
 # §2.1/§3) — storing finer than the floor costs disk without sharpening the
