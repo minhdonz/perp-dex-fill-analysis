@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RealizedFill</title>
+<meta name="description" content="What it costs to trade perps on Hyperliquid, Lighter, and Pacifica, based on recent trades.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<header class="nav">
+  <div class="brand">RealizedFill</div>
+  <nav id="taker-nav">
+    <a href="#gap">Trade costs</a>
+    <a href="#cost">Position costs</a>
+    <a href="#funding">Funding</a>
+    <a href="#track">History</a>
+    <a href="#method">Method</a>
+  </nav>
+  <div class="updated" id="updated"></div>
+</header>
+
+<div id="view-taker">
+<section id="hero">
+  <p class="eyebrow">Perp DEX trading costs</p>
+  <h1 id="headline">Loading…</h1>
+  <p class="tagline">This site measures what it costs to trade on Hyperliquid, Lighter, and Pacifica. It compares the price each trade filled at with the prices in the order book just before it. The data updates about once an hour.</p>
+</section>
+
+<main>
+  <section id="gap" class="block">
+    <h2>Trade costs</h2>
+    <p class="lede">Cost of a single trade, by size</p>
+    <p class="sub">The first number in each cell is the median cost of a trade that size, in basis points (1 bp is 0.01%). It's the difference between the price the trade filled at and the midpoint of the best bid and ask just before it. Fees and funding aren't included.</p>
+    <p class="sub">The number in parentheses is how much more the trade cost than the order book suggested. Values below zero come from small timing differences in the data, so they're shown as 0. Pacifica shows a dash because its public order book updates too slowly for this comparison.</p>
+    <p class="sub">The cheapest venue in each row is in bold. An asterisk means there were fewer than five trades, which is too few to compare.</p>
+    <div class="tabs" id="gap-tabs"></div>
+    <div class="table-wrap"><table id="gap-table"></table></div>
+    <p class="key">Hover over a cell or bar to see how many trades it includes.</p>
+    <div class="chart-box"><canvas id="gap-chart"></canvas></div>
+  </section>
+
+  <section id="cost" class="block">
+    <h2>Position costs</h2>
+    <p class="lede">Cost to open, hold, and close a position</p>
+    <p class="sub">The total includes slippage and taker fees on both trades, plus funding while the position is open.</p>
+    <div class="calc">
+      <div class="controls">
+        <label>
+          <span class="ctl-h">Asset</span>
+          <select id="c-asset"></select>
+        </label>
+        <label>
+          <span class="ctl-h">Trade size</span>
+          <select id="c-size"></select>
+        </label>
+        <label>
+          <span class="ctl-h">Your 14-day volume <span class="val" id="c-vol-val"></span></span>
+          <input type="range" id="c-vol" min="0" max="9" step="1" value="5">
+        </label>
+        <label>
+          <span class="ctl-h">Hold <span class="val" id="c-hold-val"></span></span>
+          <input type="range" id="c-hold" min="0" max="30" step="0.5" value="7">
+        </label>
+        <label>
+          <span class="ctl-h">Side</span>
+          <span class="toggle"><button data-side="long" class="on">Long</button><button data-side="short">Short</button></span>
+        </label>
+      </div>
+      <div class="legend">
+        <span><i class="sw s-slip"></i>slippage</span>
+        <span><i class="sw s-fee"></i>taker fee</span>
+        <span><i class="sw s-fund"></i>funding</span>
+      </div>
+      <div class="results" id="c-results"></div>
+      <p class="note" id="c-note"></p>
+    </div>
+  </section>
+
+  <section id="funding" class="block">
+    <h2>Funding</h2>
+    <p class="lede">Average funding rates, past 14 days</p>
+    <p class="sub">Funding is a regular payment between traders with long positions and traders with short positions. When the rate is positive, longs pay shorts. When it's negative, shorts pay longs. The rate changes every hour, so the table also shows how steady it has been.</p>
+    <div class="tabs" id="fund-tabs"></div>
+    <div class="table-wrap"><table id="fund-table"></table></div>
+    <p class="note" id="fund-note"></p>
+  </section>
+
+  <section id="track" class="block">
+    <h2>History</h2>
+    <p class="lede">Daily trade costs</p>
+    <p class="sub">Each point is the average for one day. Hourly sampling began on December 11, 2026.</p>
+    <div class="controls">
+      <label>Asset <select id="t-asset"></select></label>
+      <label>Trade size <select id="t-rung"></select></label>
+      <label>Metric <select id="t-metric"><option value="realized">Trade cost</option><option value="gap">Difference from order book</option></select></label>
+    </div>
+    <div class="chart-box"><canvas id="track-chart"></canvas></div>
+    <h3>Trade cost by time of day (UTC, past 14 days)</h3>
+    <div id="heatmap" class="heatmap"></div>
+  </section>
+
+  <section id="method" class="block">
+    <h2>Method</h2>
+    <p class="lede">How costs are measured</p>
+    <p class="sub">Large trades often fill in several pieces. We group those pieces back into one order before measuring the cost, using whatever information each venue publishes.</p>
+    <p class="sub">We collect data for about 20 minutes each hour, and the cost tables use samples from the past 24 hours. If a feed disconnects or goes silent during a sample, we leave out the affected data.</p>
+    <div class="table-wrap"><table id="cov-table"></table></div>
+    <h3>Limitations</h3>
+    <ul id="seams"></ul>
+  </section>
+</main>
+</div><!-- /view-taker -->
+
+<footer>
+  <p>All figures come from public market data.</p>
+  <p>Built by Minh, <a href="https://x.com/0xMinhdonz" target="_blank" rel="noopener">@0xMinhdonz</a>. Questions and feedback are welcome.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
