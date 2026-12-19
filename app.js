@@ -1,0 +1,347 @@
+"use strict";
+
+const VENUES = ["hyperliquid", "lighter", "pacifica"];
+const VLABEL = { hyperliquid: "Hyperliquid", lighter: "Lighter", pacifica: "Pacifica" };
+const VCOLOR = { hyperliquid: "#5fb3b3", lighter: "#9b8cf0", pacifica: "#d6a85c" };
+const AXIS = "#6b6f78", GRID = "#1c1e22", LEGEND_FG = "#9296a0";
+if (window.Chart) {
+  Chart.defaults.font.family = "JetBrains Mono, ui-monospace, monospace";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.color = AXIS;
+  // hover anywhere along the x-axis surfaces every series, no need to land on a point
+  Chart.defaults.interaction = { mode: "index", intersect: false, axis: "x" };
+  Chart.defaults.hover = { mode: "index", intersect: false };
+  Object.assign(Chart.defaults.plugins.tooltip, {
+    backgroundColor: "#15171a", borderColor: "#2b2e33", borderWidth: 1,
+    titleColor: "#e7e9ec", bodyColor: "#cdd0d5", titleFont: { weight: "500" },
+    padding: 10, cornerRadius: 8, usePointStyle: true, boxPadding: 6,
+    callbacks: { label: (c) => {
+      const n = c.dataset.n?.[c.dataIndex];
+      return ` ${c.dataset.label}: ${c.parsed.y != null ? c.parsed.y.toFixed(3) + " bps" : "no data"}${n != null ? ` from ${trades(n)}` : ""}`;
+    } },
+  });
+  // vertical crosshair guide, drawn only for line charts
+  Chart.register({
+    id: "crosshair",
+    afterDatasetsDraw(chart) {
+      if (chart.config.type !== "line") return;
+      const act = chart.tooltip?.getActiveElements?.() || [];
+      if (!act.length) return;
+      const x = act[0].element.x, { top, bottom } = chart.chartArea, ctx = chart.ctx;
+      ctx.save();
+      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom);
+      ctx.lineWidth = 1; ctx.strokeStyle = "rgba(203,178,133,.35)"; ctx.stroke();
+      ctx.restore();
+    },
+  });
+}
+const VOL_STOPS = [0, 5e6, 25e6, 50e6, 100e6, 250e6, 500e6, 1e9, 2e9, 7e9];
+const D = {};  // loaded JSON
+
+const $ = (s) => document.querySelector(s);
+const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
+const fmtUsd = (v) => v >= 1e9 ? `$${(v/1e9).toFixed(v%1e9?1:0)}B` : v >= 1e6 ? `$${(v/1e6).toFixed(0)}M` : v >= 1e3 ? `$${(v/1e3).toFixed(0)}k` : `$${v}`;
+const trades = (n) => `${n.toLocaleString()} trade${n === 1 ? "" : "s"}`;
+const rungLabel = (r) => r < 1e6 ? `$${r/1e3}k` : `$${r/1e6}M`;
+
+async function load() {
+  const names = ["meta", "gap", "calc", "history", "coverage", "funding"];
+  const res = await Promise.all(names.map((n) => fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(`${n}.json: ${r.status}`); return r.json(); })));
+  names.forEach((n, i) => (D[n] = res[i]));
+}
+
+// ---------- hero ----------
+function renderHero() {
+  $("#headline").textContent = D.meta.headline;
+  const ago = Math.round((Date.now() / 1000 - D.meta.generated_at) / 3600);
+  $("#updated").textContent = `Updated ${ago <= 0 ? "just now" : `${ago} hour${ago === 1 ? "" : "s"} ago`}`;
+}
+
+// ---------- The Gap ----------
+let gapAsset = "BTC", gapChart;
+function renderGapTabs() {
+  const tabs = $("#gap-tabs"); tabs.innerHTML = "";
+  D.meta.assets.filter((a) => D.gap[a]).forEach((a) => {
+    const b = el("button", a === gapAsset ? "on" : "", a);
+    b.onclick = () => { gapAsset = a; renderGapTabs(); renderGapTable(); renderGapChart(); };
+    tabs.appendChild(b);
+  });
+}
+function cheapestVenue(cells) {
+  let best = null, minAll = Infinity;
+  for (const v of VENUES) {
+    const c = cells[v]; if (!c || c.bad_realized) continue;
+    if (c.realized < minAll) minAll = c.realized;            // cheapest present, incl. sparse/suspect
+    if (!c.sparse && !c.suspect && (best === null || c.realized < best[1])) best = [v, c.realized];
+  }
+  // don't crown a winner if a thinner (sparse) or non-physical (suspect) cell is actually
+  // cheaper — that would bold a pricier venue just because the cheaper one is unranked.
+  if (!best || minAll < best[1] - 1e-9) return null;
+  return best[0];
+}
+function renderGapTable() {
+  const t = $("#gap-table"); t.innerHTML = "";
+  const head = el("tr"); head.appendChild(el("th", "", "trade size"));
+  VENUES.forEach((v) => head.appendChild(el("th", "", VLABEL[v]))); t.appendChild(head);
+  const rungs = D.gap[gapAsset];
+  for (const r of D.calc.rungs) {
+    const cells = rungs[String(r)]; if (!cells) continue;
+    const best = cheapestVenue(cells);
+    const tr = el("tr"); tr.appendChild(el("td", "rung", rungLabel(r)));
+    for (const v of VENUES) {
+      const c = cells[v];
+      if (!c) { tr.appendChild(el("td", "muted", "–")); continue; }
+      if (c.bad_realized) { const td = el("td", "muted", "n/a"); td.setAttribute("data-tip", "Hidden because the order book data for these trades looks unreliable."); tr.appendChild(td); continue; }
+      const g = c.feed_limited ? "–" : Math.max(c.gap, 0).toFixed(3);
+      const star = c.sparse ? `<sup class="spk" data-tip="Based on ${trades(c.n)}, which is too few to compare.">*</sup>` : "";
+      const td = el("td", v === best ? "best" : "", `${c.realized.toFixed(3)} <span class="g">(${g})</span>${star}`);
+      if (c.n != null) td.setAttribute("data-tip", `Based on ${trades(c.n)}`);
+      tr.appendChild(td);
+    }
+    t.appendChild(tr);
+  }
+}
+function renderGapChart() {
+  const rungs = D.gap[gapAsset];
+  const labels = D.calc.rungs.filter((r) => rungs[String(r)]).map(rungLabel);
+  const data = {
+    labels,
+    datasets: VENUES.map((v) => {
+      const shown = D.calc.rungs.filter((r) => rungs[String(r)]);
+      return {
+        label: VLABEL[v], backgroundColor: VCOLOR[v],
+        borderRadius: 3, maxBarThickness: 40, categoryPercentage: 0.7, barPercentage: 0.9,
+        data: shown.map((r) => { const c = rungs[String(r)][v]; return c && !c.bad_realized ? c.realized : null; }),
+        n: shown.map((r) => { const c = rungs[String(r)][v]; return c && !c.bad_realized ? c.n : null; }),
+      };
+    }),
+  };
+  if (gapChart) gapChart.destroy();
+  gapChart = new Chart($("#gap-chart"), {
+    type: "bar", data,
+    options: { responsive: true, plugins: { legend: { labels: { color: LEGEND_FG, boxWidth: 10, boxHeight: 10, usePointStyle: true, pointStyle: "rectRounded" } } },
+      scales: { x: { ticks: { color: AXIS }, grid: { display: false } },
+                y: { title: { display: true, text: "trade cost (bps)", color: AXIS },
+                     ticks: { color: AXIS }, grid: { color: GRID } } } },
+  });
+}
+
+// ---------- Calculator ----------
+let side = "long";
+function feeBps(venue, vol) {
+  const lad = D.calc.fee_ladders;
+  if (venue === "lighter") return lad.lighter.standard_taker_bps;
+  let taker = lad[venue][0][1];
+  for (const [cut, t] of lad[venue]) if (vol >= cut) taker = t;
+  return taker * 1e4;
+}
+function fundingBps(venue, asset, holdDays) {
+  const apr = (D.calc.funding_apr[venue] || {})[asset];
+  if (apr == null) return 0;
+  return (side === "long" ? 1 : -1) * apr * (holdDays / 365) * 1e4;
+}
+function renderCalc() {
+  const asset = $("#c-asset").value, rung = +$("#c-size").value;
+  const vol = VOL_STOPS[+$("#c-vol").value], hold = +$("#c-hold").value;
+  const fundWin = D.calc.funding_window_days ?? 14;
+  $("#c-vol-val").textContent = fmtUsd(vol);
+  $("#c-hold-val").textContent = `${hold} day${hold === 1 ? "" : "s"}`;
+  const rows = [];
+  for (const v of VENUES) {
+    const slip = ((D.calc.slippage[asset] || {})[String(rung)] || {})[v];
+    const apr = (D.calc.funding_apr[v] || {})[asset];
+    if (slip == null || apr == null) continue;  // can't price the position without both
+    const fee = feeBps(v, vol), fund = fundingBps(v, asset, hold);
+    rows.push({ v, slip, fee, fund, rt: 2 * (slip + fee) + fund });
+  }
+  rows.sort((a, b) => a.rt - b.rt);
+  const maxRt = Math.max(1, ...rows.map((r) => Math.abs(r.rt)));
+  const box = $("#c-results"); box.innerHTML = "";
+  rows.forEach((r, i) => {
+    const dollars = Math.abs(r.rt) / 1e4 * rung;
+    const seg = (val, cls) => `<span class="seg ${cls}" style="width:${Math.abs(val) / maxRt * 100}%"></span>`;
+    const row = el("div", "cres" + (i === 0 ? " win" : ""));
+    row.innerHTML =
+      `<div class="cres-h"><b>${VLABEL[r.v]}</b>${i === 0 ? '<span class="tag">cheapest</span>' : ""}
+       <span class="cres-net">${r.rt >= 0 ? "+" : ""}${r.rt.toFixed(2)} bps <em>(~$${dollars.toFixed(0)})</em></span></div>
+       <div class="bar">${seg(2 * r.slip, "s-slip")}${seg(2 * r.fee, "s-fee")}${r.fund > 0 ? seg(r.fund, "s-fund") : ""}</div>
+       <div class="cres-d">Slippage ${(2 * r.slip).toFixed(2)} bps, fees ${(2 * r.fee).toFixed(2)} bps${r.v === "lighter" ? " (standard account)" : ""}, funding ${r.fund >= 0 ? "+" : ""}${r.fund.toFixed(2)} bps${r.fund < 0 ? " (paid to you)" : ""}</div>`;
+    box.appendChild(row);
+  });
+  if (!rows.length) box.innerHTML = '<p class="muted">We have no trades of this size for this asset in the past 24 hours.</p>';
+  const fundAsOf = D.calc.funding_as_of
+    ? new Date(D.calc.funding_as_of * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC"
+    : null;
+  $("#c-note").textContent = `Costs are in basis points of the position size. Hyperliquid and Pacifica fees are based on your 14-day volume. Lighter fees assume a standard account, which pays none. Funding assumes the average rate from the past ${fundWin} days continues${fundAsOf ? ` (rates as of ${fundAsOf})` : ""}.`;
+}
+
+// ---------- Funding & carry ----------
+let fundAsset = "BTC";
+function fundAssets() {
+  return D.meta.assets.filter((a) => D.funding.assets[a] && Object.keys(D.funding.assets[a]).length);
+}
+function renderFundTabs() {
+  const tabs = $("#fund-tabs"); tabs.innerHTML = "";
+  const assets = fundAssets();
+  if (!assets.includes(fundAsset)) fundAsset = assets[0];
+  assets.forEach((a) => {
+    const b = el("button", a === fundAsset ? "on" : "", a);
+    b.onclick = () => { fundAsset = a; renderFundTabs(); renderFundTable(); };
+    tabs.appendChild(b);
+  });
+}
+function stabBand(flip) {
+  if (flip == null) return ["", ""];
+  if (flip < 0.15) return ["stable", "s-ok"];
+  if (flip <= 0.40) return ["variable", "s-mid"];
+  return ["unstable", "s-bad"];
+}
+function renderFundTable() {
+  const t = $("#fund-table"); t.innerHTML = "";
+  const consistencyTip = "Share of hours when the rate was positive, so longs paid shorts.";
+  const stabilityTip = "How often the rate changed sign from one hour to the next. Under 15% is labeled stable, and over 40% is labeled unstable.";
+  const volatilityTip = "Standard deviation of the hourly rate.";
+  t.appendChild(el("tr", "", `<th>venue</th><th>funding APR</th><th>direction</th><th data-tip="${consistencyTip}">hours positive</th><th data-tip="${stabilityTip}">sign changes</th><th data-tip="${volatilityTip}">volatility</th><th>hours</th>`));
+  const cells = D.funding.assets[fundAsset] || {};
+  for (const v of VENUES) {
+    const c = cells[v];
+    if (!c) { t.appendChild(el("tr", "", `<td>${VLABEL[v]}</td><td class="muted" colspan="6">no data</td>`)); continue; }
+    const apr = c.apr * 100;
+    const dir = c.apr >= 0 ? `<span class="chip chip-long">longs pay</span>` : `<span class="chip chip-short">shorts pay</span>`;
+    const pos = c.pct_positive == null ? "–" : `${Math.round(c.pct_positive * 100)}%`;
+    const [word] = stabBand(c.flip_rate);
+    const flip = c.flip_rate == null ? "–" : `${(c.flip_rate * 100).toFixed(2)}% <span class="muted">${word}</span>`;
+    const vol = c.std_hourly == null ? "–" : `${(c.std_hourly * 1e4).toFixed(2)} bps/hr`;
+    t.appendChild(el("tr", "",
+      `<td>${VLABEL[v]}</td><td>${apr >= 0 ? "+" : ""}${apr.toFixed(1)}%</td><td>${dir}</td><td>${pos}</td><td>${flip}</td><td>${vol}</td><td>${c.n ?? "–"}</td>`));
+  }
+}
+function renderFundNote() {
+  const win = D.funding.window_days ?? 14;
+  const asOf = D.funding.as_of
+    ? new Date(D.funding.as_of * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
+  $("#fund-note").textContent = asOf ? `Rates as of ${asOf}. APR is the ${win}-day average, annualized.` : "";
+}
+
+// ---------- Track record ----------
+let trackChart;
+function renderTrack() {
+  const asset = $("#t-asset").value, rung = $("#t-rung").value, metric = $("#t-metric").value;
+  const vd = ((D.history[asset] || {})[rung]) || {};
+  const allDates = [...new Set(VENUES.flatMap((v) => (vd[v]?.daily || []).map((d) => d.t)))].sort();
+  const data = {
+    labels: allDates,
+    datasets: VENUES.filter((v) => vd[v]).map((v) => {
+      const m = Object.fromEntries(vd[v].daily.map((d) => [d.t, d[metric]]));
+      const mn = Object.fromEntries(vd[v].daily.map((d) => [d.t, d.n]));
+      return { label: VLABEL[v], borderColor: VCOLOR[v], backgroundColor: VCOLOR[v],
+               borderWidth: 2, pointRadius: allDates.length < 3 ? 3 : 0, pointHoverRadius: 4, spanGaps: true,
+               tension: 0.3, data: allDates.map((d) => m[d] ?? null),
+               n: allDates.map((d) => mn[d] ?? null) };
+    }),
+  };
+  if (trackChart) trackChart.destroy();
+  trackChart = new Chart($("#track-chart"), {
+    type: "line", data,
+    options: { responsive: true, plugins: { legend: { labels: { color: LEGEND_FG, boxWidth: 10, boxHeight: 10, usePointStyle: true, pointStyle: "rectRounded" } } },
+      scales: { x: { ticks: { color: AXIS }, grid: { display: false } },
+                y: { title: { display: true, text: (metric === "gap" ? "difference from order book" : "trade cost") + " (bps)", color: AXIS },
+                     ticks: { color: AXIS }, grid: { color: GRID } } } },
+  });
+  renderHeatmap(vd);
+}
+function renderHeatmap(vd) {
+  const hm = $("#heatmap"); hm.innerHTML = "";
+  const labels = ["00", "02", "04", "06", "08", "10", "12", "14", "16", "18", "20", "22"];
+  let max = 0.1;
+  VENUES.forEach((v) => (vd[v]?.session || []).forEach((s) => (max = Math.max(max, s.realized))));
+  hm.appendChild(el("div", "hm-corner", ""));
+  labels.forEach((l) => hm.appendChild(el("div", "hm-h", l)));
+  VENUES.forEach((v) => {
+    hm.appendChild(el("div", "hm-v", VLABEL[v]));
+    const m = Object.fromEntries((vd[v]?.session || []).map((s) => [s.b, s.realized]));
+    const mn = Object.fromEntries((vd[v]?.session || []).map((s) => [s.b, s.n]));
+    for (let b = 0; b < 12; b++) {
+      const val = m[b];
+      const c = el("div", "hm-c", val == null ? "" : val.toFixed(2));
+      if (val != null) c.style.background = `rgba(95,179,179,${0.06 + 0.5 * Math.min(1, val / max)})`;
+      c.setAttribute("data-tip", val == null ? "no data" : `${val.toFixed(2)} bps from ${trades(mn[b])}`);
+      hm.appendChild(c);
+    }
+  });
+}
+
+// ---------- Methodology ----------
+const METHOD_DESC = {
+  exact: ["By order ID", "Lighter publishes the order ID for every fill, so the grouping is exact."],
+  identity: ["By trader", "Hyperliquid publishes the trader's address but not the order ID. We group fills by the same trader, in the same direction, within 150 milliseconds of each other."],
+  heuristic: ["By timing", "Pacifica publishes neither. We group consecutive fills in the same direction within 150 milliseconds of each other, so this is an estimate."],
+};
+function renderMethod() {
+  const t = $("#cov-table"); t.innerHTML = "";
+  t.appendChild(el("tr", "", "<th>venue</th><th>how fills are grouped</th><th>uninterrupted samples (past 7 days)</th>"));
+  D.coverage.venues.forEach((c) => {
+    const cell = c.clean_pct == null ? "n/a"
+      : `${c.clean_pct}% (${Math.round(c.clean_pct / 100 * c.windows)} of ${c.windows})`;
+    const [name, gloss] = METHOD_DESC[c.method] || [c.method, ""];
+    const mcell = `<strong>${name}</strong>${gloss ? `<br><span class="muted mgloss">${gloss}</span>` : ""}`;
+    t.appendChild(el("tr", "", `<td>${VLABEL[c.venue]}</td><td>${mcell}</td><td>${cell}</td>`));
+  });
+  const ul = $("#seams"); ul.innerHTML = "";
+  D.coverage.seams.forEach((s) => ul.appendChild(el("li", "", s)));
+}
+
+// ---------- tooltips (custom; native title is slow and clipped by overflow) ----------
+function initTooltips() {
+  const tip = el("div"); tip.id = "tip"; document.body.appendChild(tip);
+  const place = (target) => {
+    const r = target.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = Math.max(8, Math.min(r.left + r.width / 2 - tw / 2, innerWidth - tw - 8));
+    let top = r.top - th - 8;
+    if (top < 8) top = r.bottom + 8;
+    tip.style.left = left + "px"; tip.style.top = top + "px";
+  };
+  document.addEventListener("mouseover", (e) => {
+    const t = e.target.closest("[data-tip]"); if (!t) return;
+    tip.textContent = t.getAttribute("data-tip"); tip.style.display = "block";
+    place(t); requestAnimationFrame(() => { place(t); tip.classList.add("show"); });
+  });
+  document.addEventListener("mouseout", (e) => {
+    const t = e.target.closest("[data-tip]"); if (!t) return;
+    if (e.relatedTarget && t.contains(e.relatedTarget)) return;  // moving within same cell
+    tip.classList.remove("show"); tip.style.display = "none";
+  });
+}
+
+// ---------- wiring ----------
+function fillSelect(sel, opts, val, labelFn) {
+  sel.innerHTML = ""; opts.forEach((o) => { const e = el("option"); e.value = o; e.textContent = labelFn ? labelFn(o) : o; sel.appendChild(e); });
+  if (val != null) sel.value = val;
+}
+function init() {
+  initTooltips();
+  renderHero();
+  renderGapTabs(); renderGapTable(); renderGapChart();
+
+  const assetsWithGap = D.meta.assets.filter((a) => D.gap[a]);
+  fillSelect($("#c-asset"), assetsWithGap, "BTC");
+  fillSelect($("#c-size"), D.calc.rungs, 100000, rungLabel);
+  $("#c-vol").oninput = $("#c-hold").oninput = renderCalc;
+  $("#c-asset").onchange = $("#c-size").onchange = renderCalc;
+  document.querySelectorAll(".toggle button").forEach((b) => b.onclick = () => {
+    side = b.dataset.side; document.querySelectorAll(".toggle button").forEach((x) => x.classList.toggle("on", x === b)); renderCalc();
+  });
+  renderCalc();
+
+  renderFundTabs(); renderFundTable(); renderFundNote();
+
+  const assetsWithHist = D.meta.assets.filter((a) => D.history[a] && Object.keys(D.history[a]).length);
+  fillSelect($("#t-asset"), assetsWithHist.length ? assetsWithHist : ["BTC"], "BTC");
+  fillSelect($("#t-rung"), D.calc.rungs, 100000, rungLabel);
+  $("#t-asset").onchange = $("#t-rung").onchange = $("#t-metric").onchange = renderTrack;
+  renderTrack();
+
+  renderMethod();
+}
+
+load().then(init).catch((e) => { $("#headline").textContent = "The data didn't load. Try refreshing the page."; console.error(e); });
